@@ -1,0 +1,12 @@
+name = "tinyaudit"
+main = "workers/tinyaudit-worker.js"
+compatibility_date = "2026-06-01"
+
+routes = [
+  { pattern = "tinyaudit.archework.ai/*", custom_domain = true }
+]
+
+[[kv_namespaces]]
+binding = "TINYAUDIT_SCANS"
+id = "replace-with-production-kv-id"
+preview_id = "replace-with-preview-kv-id"
