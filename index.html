@@ -185,6 +185,37 @@
       transform: none;
     }
 
+    .processing {
+      display: none;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .processing.active {
+      display: flex;
+    }
+
+    .spinner {
+      position: relative;
+      width: 26px;
+      height: 26px;
+      border: 2px solid rgba(86, 182, 167, 0.26);
+      border-top-color: var(--teal);
+      border-radius: 50%;
+      animation: spin 850ms linear infinite;
+    }
+
+    .spinner::after {
+      position: absolute;
+      inset: -8px;
+      border: 1px solid rgba(86, 182, 167, 0.24);
+      border-radius: 50%;
+      content: "";
+      animation: ripple 1.4s ease-out infinite;
+    }
+
     .progress {
       display: none;
       gap: 8px;
@@ -224,6 +255,15 @@
       color: #07110f;
       background: var(--teal);
       border-color: var(--teal);
+    }
+
+    .empty-state {
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .empty-state.hidden {
+      display: none;
     }
 
     .error {
@@ -365,6 +405,45 @@
       line-height: 1.55;
     }
 
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 10;
+      padding: 10px 14px;
+      color: #07110f;
+      background: var(--teal);
+      border-radius: 8px;
+      font-weight: 700;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+
+    .toast.active {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @keyframes ripple {
+      0% {
+        opacity: 0.7;
+        transform: scale(0.72);
+      }
+
+      100% {
+        opacity: 0;
+        transform: scale(1.22);
+      }
+    }
+
     footer {
       margin-top: 34px;
       padding: 22px 0 8px;
@@ -459,7 +538,12 @@
           <button class="scan-button" id="scanButton" type="submit">Scan</button>
         </form>
 
+        <div class="processing" id="processing" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Processing results</span>
+        </div>
         <div class="progress" id="progress" aria-live="polite"></div>
+        <p class="empty-state" id="emptyState">Enter a URL above to start your website health check</p>
         <p class="error" id="error">Couldn't scan that URL. Check it's valid and publicly accessible.</p>
       </section>
 
@@ -484,6 +568,7 @@
 
     <footer>This is a surface-level scan. Always perform a full security audit for production systems.</footer>
   </div>
+  <div class="toast" id="toast" role="status" aria-live="polite">Copied!</div>
 
   <script>
     const API_ORIGIN = location.hostname === "tinyaudit.archework.ai" ? location.origin : "https://tinyaudit.archework.ai";
@@ -501,7 +586,9 @@
     const form = document.querySelector("#scanForm");
     const input = document.querySelector("#urlInput");
     const button = document.querySelector("#scanButton");
+    const processing = document.querySelector("#processing");
     const progress = document.querySelector("#progress");
+    const emptyState = document.querySelector("#emptyState");
     const error = document.querySelector("#error");
     const results = document.querySelector("#results");
     const scoreEl = document.querySelector("#score");
@@ -511,6 +598,7 @@
     const printButton = document.querySelector("#printButton");
     let currentReport = null;
     let currentShareUrl = "";
+    let toastTimer = 0;
 
     function normalizeUrl(value) {
       const trimmed = value.trim();
@@ -535,12 +623,39 @@
 
     function startProgressAnimation() {
       progress.classList.add("active");
+      processing.classList.add("active");
       setProgress(-1);
       let index = -1;
       return window.setInterval(() => {
-        index = Math.min(index + 1, steps.length - 1);
+        index = Math.min(index + 1, steps.length - 2);
         setProgress(index);
       }, 850);
+    }
+
+    function stopProgressAnimation(interval, complete = false) {
+      window.clearInterval(interval);
+      processing.classList.remove("active");
+      if (complete) {
+        setProgress(steps.length - 1);
+        return;
+      }
+      progress.classList.remove("active");
+      setProgress(-1);
+    }
+
+    function showError(message) {
+      error.textContent = message;
+      error.classList.add("active");
+    }
+
+    function showToast(message) {
+      const toast = document.querySelector("#toast");
+      toast.textContent = message;
+      toast.classList.add("active");
+      window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        toast.classList.remove("active");
+      }, 1600);
     }
 
     function iconFor(status) {
@@ -568,6 +683,7 @@
         </article>
       `).join("");
       results.classList.add("active");
+      emptyState.classList.add("hidden");
       error.classList.remove("active");
     }
 
@@ -614,8 +730,10 @@
       button.disabled = true;
       button.textContent = "Scanning";
       error.classList.remove("active");
+      emptyState.classList.add("hidden");
       results.classList.remove("active");
       const interval = startProgressAnimation();
+      let scanCompleted = false;
 
       try {
         const response = await api("/scan", {
@@ -624,13 +742,24 @@
           body: JSON.stringify({ url })
         });
         const report = await response.json();
-        setProgress(steps.length - 1);
-        const shareUrl = await saveReport(report).catch(() => "");
+        let shareUrl = "";
+        let shareSaveFailed = false;
+        try {
+          shareUrl = await saveReport(report);
+        } catch (err) {
+          shareSaveFailed = true;
+        }
+        stopProgressAnimation(interval, true);
+        scanCompleted = true;
         renderReport(report, url, shareUrl);
+        if (shareSaveFailed) {
+          showError("Scan finished, but the share link could not be saved.");
+        }
       } catch (err) {
-        error.classList.add("active");
+        showError("Couldn't scan that URL. Check it's valid and publicly accessible.");
+        emptyState.classList.remove("hidden");
       } finally {
-        window.clearInterval(interval);
+        if (!scanCompleted) stopProgressAnimation(interval);
         button.disabled = false;
         button.textContent = "Scan";
       }
@@ -638,16 +767,21 @@
 
     shareButton.addEventListener("click", async () => {
       if (!currentReport) return;
-      let url = currentShareUrl;
-      if (!url) {
-        url = await saveReport(currentReport);
-        currentShareUrl = url;
+      shareButton.disabled = true;
+      error.classList.remove("active");
+      try {
+        let url = currentShareUrl;
+        if (!url) {
+          url = await saveReport(currentReport);
+          currentShareUrl = url;
+        }
+        await navigator.clipboard.writeText(url);
+        showToast("Copied!");
+      } catch (err) {
+        showError("Couldn't copy the share link. Try again.");
+      } finally {
+        shareButton.disabled = false;
       }
-      await navigator.clipboard.writeText(url);
-      shareButton.textContent = "Copied";
-      window.setTimeout(() => {
-        shareButton.textContent = "Share this report";
-      }, 1600);
     });
 
     printButton.addEventListener("click", () => window.print());
@@ -661,11 +795,12 @@
         const report = await response.json();
         renderReport(report, report.url, location.href);
       } catch (err) {
-        error.classList.add("active");
+        showError("Couldn't load that shared report.");
       }
     }
 
     setProgress(-1);
+    input.focus();
     loadSharedReport();
   </script>
 </body>
